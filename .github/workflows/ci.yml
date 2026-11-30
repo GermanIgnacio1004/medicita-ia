@@ -1,4 +1,3 @@
-@'
 name: CI/CD MediCita IA
 
 on:
@@ -58,4 +57,3 @@ jobs:
           tags: |
             ${{ steps.nombre.outputs.imagen }}:latest
             ${{ steps.nombre.outputs.imagen }}:${{ github.sha }}
-'@ | Set-Content -Path .github/workflows/ci.yml -Encoding ascii
