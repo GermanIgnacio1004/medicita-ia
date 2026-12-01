@@ -1,21 +1,184 @@
+# MediCita IA en la nube (simulada con Docker Compose)
+#
+# Redes:
+#   net_public : DMZ. Única con puertos publicados (Caddy y, solo en localhost, Grafana/Prometheus)
+#   net_app    : interna (sin salida a Internet). Panel, NGINX, monitoreo
+#   net_data   : interna. Solo PostgreSQL y quienes lo necesitan
+#   net_egress : salida a Internet, solo para el bot (Telegram y OpenAI)
+name: medicita-ia
+
+x-app: &app
+  build: .
+  image: medicita-ia:local
+  env_file: .env
+  environment: &app-env
+    DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-medicita}:${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}@db:5432/${POSTGRES_DB:-medicita}
+  restart: unless-stopped
+
 services:
-  bot:
-    build: .
-    command: python -m app.bot
-    env_file: .env
+  # ---------- Datos ----------
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-medicita}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}
+      POSTGRES_DB: ${POSTGRES_DB:-medicita}
     volumes:
-      - datos:/app/data
+      - pgdata:/var/lib/postgresql/data
+    networks: [net_data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     restart: unless-stopped
 
-  panel:
-    build: .
-    command: streamlit run dashboard/panel.py --server.port=8501 --server.address=0.0.0.0
-    env_file: .env
-    ports:
-      - "8501:8501"
+  backup:  # Plan de recuperación: copia diaria de la base, se guardan las últimas 7
+    image: postgres:16-alpine
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}
+      PGUSER: ${POSTGRES_USER:-medicita}
+      PGDATABASE: ${POSTGRES_DB:-medicita}
+      PGHOST: db
+    command: >
+      sh -c 'while true; do
+      pg_dump -Fc > /backups/medicita_$$(date +%Y%m%d_%H%M%S).dump &&
+      ls -1t /backups/medicita_*.dump | tail -n +8 | xargs -r rm -f;
+      sleep 86400; done'
+    volumes:
+      - ./backups:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [net_data]
+    restart: unless-stopped
+
+  # ---------- Aplicación ----------
+  bot:  # Una sola réplica: Telegram (long polling) no admite dos bots con el mismo token
+    <<: *app
+    command: python -m app.bot
     volumes:
       - datos:/app/data
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [net_egress, net_data, net_app]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/metrics', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  panel:  # Sin estado: se puede escalar (docker compose up -d --scale panel=4)
+    <<: *app
+    command: streamlit run dashboard/panel.py --server.port=8501 --server.address=0.0.0.0 --browser.gatherUsageStats=false
+    deploy:
+      replicas: 2
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [net_app, net_data]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  nginx:  # Balanceador de carga: reparte el panel entre las réplicas y publica Grafana en /grafana/
+    build: ./nginx
+    image: medicita-nginx:local
+    environment:
+      PANEL_USER: ${PANEL_USER:-profesor}
+      PANEL_PASSWORD: ${PANEL_PASSWORD:-}
+    depends_on:
+      - panel
+    networks: [net_public, net_app]
     restart: unless-stopped
+
+  caddy:  # Puerta de entrada pública (puertos 80 y 443) con HTTPS automático
+    image: caddy:2.8-alpine
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    depends_on:
+      - nginx
+    networks: [net_public]
+    restart: unless-stopped
+
+  # ---------- Monitoreo ----------
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - promdata:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks: [net_public, net_app]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?Define GRAFANA_PASSWORD en .env}
+      GF_SERVER_ROOT_URL: ${PUBLIC_URL:-http://localhost}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - grafanadata:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+    networks: [net_public, net_app]
+    restart: unless-stopped
+
+  cadvisor:  # CPU, memoria y red de cada contenedor
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    networks: [net_app]
+    restart: unless-stopped
+
+  postgres-exporter:  # Métricas de PostgreSQL (conexiones, transacciones...)
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    environment:
+      DATA_SOURCE_NAME: postgresql://${POSTGRES_USER:-medicita}:${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}@db:5432/${POSTGRES_DB:-medicita}?sslmode=disable
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [net_data, net_app]
+    restart: unless-stopped
+
+networks:
+  net_public:
+  net_app:
+    internal: true
+  net_data:
+    internal: true
+  net_egress:
 
 volumes:
+  pgdata:
   datos:
+  promdata:
+  grafanadata:
+  caddydata:
+  caddyconfig:

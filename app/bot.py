@@ -7,9 +7,9 @@ from telegram import ReplyKeyboardMarkup, ReplyKeyboardRemove, Update
 from telegram.ext import (Application, CommandHandler, ContextTypes, ConversationHandler,
                           MessageHandler, filters)
 
-from app import citas, ia
+from app import citas, ia, metricas
 from app.automatizacion import enviar_reporte_diario, programar_tareas
-from app.config import TELEGRAM_TOKEN, ahora
+from app.config import METRICS_PORT, TELEGRAM_TOKEN, ahora
 from app.database import SessionLocal, init_db
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
@@ -140,6 +140,7 @@ async def confirmar(update: Update, context: ContextTypes.DEFAULT_TYPE):
             cita = citas.agendar_cita(
                 s, paciente.id, datos["medico_id"], datos["fecha_hora"], datos["sintomas"],
                 datos["triaje"]["resumen"], datos["triaje"]["urgencia"])
+        metricas.CITAS_AGENDADAS.labels(datos["triaje"]["urgencia"]).inc()
         fh = datos["fecha_hora"]
         await update.message.reply_text(
             f"✅ Cita N.º {cita.id} confirmada para el {fh:%d/%m} a las {fh:%H:%M}. "
@@ -177,6 +178,8 @@ async def cancelar(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     with SessionLocal() as s:
         cancelada = citas.cancelar_cita(s, int(context.args[0]), update.effective_chat.id)
+    if cancelada:
+        metricas.CITAS_CANCELADAS.inc()
     await update.message.reply_text(
         "Cita cancelada." if cancelada else "No encontré esa cita entre tus citas próximas.")
 
@@ -199,6 +202,7 @@ def main() -> None:
     if not TELEGRAM_TOKEN:
         raise SystemExit("Falta TELEGRAM_TOKEN en el archivo .env")
     init_db()
+    metricas.iniciar_servidor(METRICS_PORT)  # Prometheus lee las métricas en el puerto 8000
     app = Application.builder().token(TELEGRAM_TOKEN).build()
     texto = filters.TEXT & ~filters.COMMAND
     app.add_handler(ConversationHandler(

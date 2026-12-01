@@ -13,7 +13,16 @@ from app.config import ahora
 from app.database import Cita, SessionLocal, init_db
 
 st.set_page_config(page_title="MediCita IA · Panel", page_icon="🩺", layout="wide")
-init_db()
+
+
+@st.cache_resource
+def preparar_base() -> bool:
+    """Prepara la base una sola vez por proceso (el panel se ejecuta de nuevo en cada refresco)."""
+    init_db()
+    return True
+
+
+preparar_base()
 
 COLUMNAS = ["N.º", "Fecha", "Hora", "Paciente", "Médico", "Especialidad", "Urgencia", "Estado", "Resumen IA"]
 MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",

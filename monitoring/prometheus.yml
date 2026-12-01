@@ -1,0 +1,19 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: bot            # métricas propias: citas, llamadas a OpenAI, circuit breaker
+    static_configs:
+      - targets: ["bot:8000"]
+
+  - job_name: cadvisor       # CPU y memoria de los contenedores
+    static_configs:
+      - targets: ["cadvisor:8080"]
+
+  - job_name: postgres       # estado de la base de datos
+    static_configs:
+      - targets: ["postgres-exporter:9187"]

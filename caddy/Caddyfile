@@ -1,0 +1,6 @@
+# Puerta de entrada pública. Si SITE_ADDRESS es un dominio, Caddy obtiene solo el
+# certificado HTTPS (Let's Encrypt). Si no se define, atiende HTTP en el puerto 80 (uso local).
+{$SITE_ADDRESS::80} {
+	encode gzip
+	reverse_proxy nginx:80
+}

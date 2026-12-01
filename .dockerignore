@@ -1,6 +1,11 @@
 .env
 .venv/
 data/
-_pycache_/
+backups/
+__pycache__/
 .git/
+.github/
 .pytest_cache/
+docs/
+monitoring/
+nginx/

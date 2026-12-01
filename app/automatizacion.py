@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 from sqlalchemy.orm import Session
 
-from app import citas
+from app import citas, metricas
 from app.config import RECEPCION_CHAT_ID, ZONA_HORARIA, ahora
 from app.database import SessionLocal
 
@@ -42,6 +42,7 @@ async def enviar_recordatorios(context) -> None:
             )
             try:
                 await context.bot.send_message(chat_id=c.paciente.chat_id, text=texto)
+                metricas.RECORDATORIOS.inc()
             except Exception as error:  # p. ej., pacientes de demo con chat falso
                 log.warning("No se pudo avisar la cita %s: %s", c.id, error)
             c.recordatorio_enviado = True
