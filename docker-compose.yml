@@ -148,7 +148,7 @@ services:
     restart: unless-stopped
 
   cadvisor:  # CPU, memoria y red de cada contenedor
-    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    image: ghcr.io/google/cadvisor:v0.57.0
     volumes:
       - /:/rootfs:ro
       - /var/run:/var/run:ro
